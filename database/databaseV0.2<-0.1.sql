@@ -1,0 +1,135 @@
+--#################--
+--# Bank accounts #--
+--#################--
+-- Un compte (parent_id null) peut avoir plusieurs livrets (parent_id = id du compte).
+
+    create table bank_accounts (
+        id uuid primary key default gen_random_uuid(),
+        household uuid not null references households(id) on delete cascade,
+        parent_id uuid references bank_accounts(id) on delete cascade,
+        name text not null,
+        bank text,
+        balance numeric(12,2) not null default 0,
+        created_at timestamptz default now(),
+        updated_at timestamptz default now()
+    );
+
+    create index on bank_accounts (household);
+    create index on bank_accounts (parent_id);
+
+    alter table bank_accounts enable row level security;
+
+    -- CRUD (même règle que stocks : membres du foyer)
+    create policy "Household members manage bank accounts"
+    on bank_accounts
+    for all
+    using (household in (select household_id from household_members where profile_id = auth.uid()))
+    with check (household in (select household_id from household_members where profile_id = auth.uid()));
+
+--####################--
+--# Bank transactions #--
+--####################--
+-- Montant signé : négatif = dépense, positif = revenu.
+-- status 'done'    = mouvement réel (compte dans le solde, donc dans l'historique)
+-- status 'planned' = prévu (anniversaire, sortie, échéance future d'une récurrence)
+
+    -- permet la clé étrangère composite (account, household) ci-dessous
+    alter table bank_accounts add unique (id, household);
+
+    create type recurrence as enum ('weekly', 'monthly', 'yearly');
+
+    create table recurring_transactions (
+        id uuid primary key default gen_random_uuid(),
+        household uuid not null references households(id) on delete cascade,
+        account_id uuid not null,
+        label text not null,
+        amount numeric(12,2) not null check (amount <> 0),
+        frequency recurrence not null,
+        next_date date not null,      -- prochaine échéance pas encore générée
+        end_date date,
+        created_at timestamptz default now(),
+        foreign key (account_id, household) references bank_accounts(id, household) on delete cascade
+    );
+
+    create table bank_transactions (
+        id uuid primary key default gen_random_uuid(),
+        household uuid not null references households(id) on delete cascade,
+        account_id uuid not null,
+        recurring_id uuid references recurring_transactions(id) on delete set null,
+        label text not null,
+        amount numeric(12,2) not null check (amount <> 0),
+        date date not null,
+        status text not null default 'done' check (status in ('done', 'planned')),
+        created_at timestamptz default now(),
+        foreign key (account_id, household) references bank_accounts(id, household) on delete cascade
+    );
+
+    create index on bank_transactions (household, date);
+    create index on recurring_transactions (household);
+
+    alter table recurring_transactions enable row level security;
+    alter table bank_transactions enable row level security;
+
+    create policy "Household members manage recurring transactions"
+    on recurring_transactions
+    for all
+    using (household in (select household_id from household_members where profile_id = auth.uid()))
+    with check (household in (select household_id from household_members where profile_id = auth.uid()));
+
+    create policy "Household members manage transactions"
+    on bank_transactions
+    for all
+    using (household in (select household_id from household_members where profile_id = auth.uid()))
+    with check (household in (select household_id from household_members where profile_id = auth.uid()));
+
+    -- Le solde suit les mouvements 'done' (insert / passage planned->done / delete)
+    create function apply_transaction_balance() returns trigger
+    language plpgsql as $$
+    begin
+        if tg_op in ('UPDATE', 'DELETE') and old.status = 'done' then
+            update bank_accounts set balance = balance - old.amount, updated_at = now()
+            where id = old.account_id;
+        end if;
+        if tg_op in ('INSERT', 'UPDATE') and new.status = 'done' then
+            update bank_accounts set balance = balance + new.amount, updated_at = now()
+            where id = new.account_id;
+        end if;
+        return null;
+    end $$;
+
+    create trigger trigger_transaction_balance
+    after insert or update or delete on bank_transactions
+    for each row execute function apply_transaction_balance();
+
+    -- Génère les échéances des récurrences jusqu'à p_horizon jours, et valide
+    -- celles dont la date est passée. Appelée par l'app à l'ouverture de la page
+    -- (pas de cron) ; idempotente : le verrou de ligne évite les doublons si
+    -- deux membres ouvrent la page en même temps.
+    -- shortcut: "+1 mois" dérive après un 31 (31 jan -> 28 fév -> 28 mars), à corriger si ça gêne.
+    create function generate_recurring(p_household uuid, p_horizon int default 60)
+    returns void language plpgsql as $$
+    declare
+        r recurring_transactions;
+    begin
+        for r in
+            select * from recurring_transactions
+            where household = p_household and next_date <= current_date + p_horizon
+            for update
+        loop
+            while r.next_date <= current_date + p_horizon
+                  and (r.end_date is null or r.next_date <= r.end_date) loop
+                insert into bank_transactions (household, account_id, recurring_id, label, amount, date, status)
+                values (r.household, r.account_id, r.id, r.label, r.amount, r.next_date,
+                        case when r.next_date <= current_date then 'done' else 'planned' end);
+                r.next_date := (r.next_date + case r.frequency
+                    when 'weekly' then interval '7 days'
+                    when 'monthly' then interval '1 month'
+                    else interval '1 year' end)::date;
+            end loop;
+            update recurring_transactions set next_date = r.next_date where id = r.id;
+        end loop;
+
+        update bank_transactions set status = 'done'
+        where household = p_household and status = 'planned'
+          and recurring_id is not null and date <= current_date;
+    end $$;

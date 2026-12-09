@@ -4,6 +4,8 @@ import Login from "./pages/Login";
 import ProtectedRoute from "./components/security/ProtectedRoute";
 import ErrorP from "./pages/Error";
 import Stocks from "./pages/Stocks";
+import Finance from "./pages/Finance";
+import Transactions from "./pages/Transactions";
 
 function App() {
   return (
@@ -26,6 +28,16 @@ function App() {
       <Route path="/stocks" element={
         <ProtectedRoute profile="user">
           <Stocks />
+        </ProtectedRoute>
+      } />
+      <Route path="/finance" element={
+        <ProtectedRoute profile="user">
+          <Finance />
+        </ProtectedRoute>
+      } />
+      <Route path="/finance/transactions" element={
+        <ProtectedRoute profile="user">
+          <Transactions />
         </ProtectedRoute>
       } />
       <Route path="*" element={<ErrorP code={404} message="Page not found"/>} />
