@@ -2,6 +2,10 @@
 --# Bank accounts #--
 --#################--
 -- Un compte (parent_id null) peut avoir plusieurs livrets (parent_id = id du compte).
+-- kind : 'checking' = compte ; 'savings' / 'revolving' (crédit renouvelable) / 'card' (Visa, carte restau…) = livret.
+-- ceiling : plafond de dépôt (savings), montant autorisé (revolving) ou découvert autorisé (card).
+-- Le solde d'un crédit renouvelable est négatif (somme due).
+-- interest_rate : % annuel (rendement pour savings, coût pour revolving, taux du découvert pour card).
 
     create table bank_accounts (
         id uuid primary key default gen_random_uuid(),
@@ -10,8 +14,13 @@
         name text not null,
         bank text,
         balance numeric(12,2) not null default 0,
+        kind text not null default 'checking' check (kind in ('checking', 'savings', 'revolving', 'card')),
+        interest_rate numeric(5,2) check (interest_rate >= 0),
+        ceiling numeric(12,2) check (ceiling >= 0),
+        position integer not null default 0,  -- ordre d'affichage parmi les comptes (ou parmi les livrets d'un compte)
         created_at timestamptz default now(),
-        updated_at timestamptz default now()
+        updated_at timestamptz default now(),
+        check ((parent_id is null) = (kind = 'checking'))
     );
 
     create index on bank_accounts (household);
@@ -22,6 +31,32 @@
     -- CRUD (même règle que stocks : membres du foyer)
     create policy "Household members manage bank accounts"
     on bank_accounts
+    for all
+    using (household in (select household_id from household_members where profile_id = auth.uid()))
+    with check (household in (select household_id from household_members where profile_id = auth.uid()));
+
+--##############--
+--# Envelopes #--
+--##############--
+-- Enveloppes virtuelles (charges, plaisir, santé…) : catégories créées par l'utilisateur
+-- pour classer les mouvements. Une suppression laisse les mouvements « sans enveloppe ».
+
+    create table envelopes (
+        id uuid primary key default gen_random_uuid(),
+        household uuid not null references households(id) on delete cascade,
+        name text not null,
+        icon text not null default '📁',
+        color text not null default '#4f80ff' check (color ~ '^#[0-9a-fA-F]{6}$'),
+        budget numeric(12,2) check (budget >= 0),  -- budget mensuel (null = pas de budget)
+        created_at timestamptz default now(),
+        unique (id, household),
+        unique (household, name)
+    );
+
+    alter table envelopes enable row level security;
+
+    create policy "Household members manage envelopes"
+    on envelopes
     for all
     using (household in (select household_id from household_members where profile_id = auth.uid()))
     with check (household in (select household_id from household_members where profile_id = auth.uid()));
@@ -44,11 +79,15 @@
         account_id uuid not null,
         label text not null,
         amount numeric(12,2) not null check (amount <> 0),
+        gross numeric(12,2),          -- salaire : montant brut (amount = net versé sur le compte)
+        envelope_id uuid,
         frequency recurrence not null,
         next_date date not null,      -- prochaine échéance pas encore générée
         end_date date,
         created_at timestamptz default now(),
-        foreign key (account_id, household) references bank_accounts(id, household) on delete cascade
+        check (gross is null or (amount > 0 and gross >= amount)),
+        foreign key (account_id, household) references bank_accounts(id, household) on delete cascade,
+        foreign key (envelope_id, household) references envelopes(id, household) on delete set null (envelope_id)
     );
 
     create table bank_transactions (
@@ -58,13 +97,21 @@
         recurring_id uuid references recurring_transactions(id) on delete set null,
         label text not null,
         amount numeric(12,2) not null check (amount <> 0),
+        gross numeric(12,2),          -- salaire : montant brut (amount = net versé sur le compte)
+        envelope_id uuid,
         date date not null,
         status text not null default 'done' check (status in ('done', 'planned')),
+        correction boolean not null default false,  -- true = ajustement de solde (exclu des revenus/dépenses des graphiques)
+        transfer_id uuid,  -- virement : les deux mouvements (débit / crédit) partagent le même transfer_id ; exclus des revenus/dépenses
+        auto_post boolean not null default true,  -- false = remis en "à venir" à la main : generate_recurring ne le revalide pas
         created_at timestamptz default now(),
-        foreign key (account_id, household) references bank_accounts(id, household) on delete cascade
+        check (gross is null or (amount > 0 and gross >= amount)),
+        foreign key (account_id, household) references bank_accounts(id, household) on delete cascade,
+        foreign key (envelope_id, household) references envelopes(id, household) on delete set null (envelope_id)
     );
 
     create index on bank_transactions (household, date);
+    create index on bank_transactions (transfer_id) where transfer_id is not null;
     create index on recurring_transactions (household);
 
     alter table recurring_transactions enable row level security;
@@ -118,8 +165,8 @@
         loop
             while r.next_date <= current_date + p_horizon
                   and (r.end_date is null or r.next_date <= r.end_date) loop
-                insert into bank_transactions (household, account_id, recurring_id, label, amount, date, status)
-                values (r.household, r.account_id, r.id, r.label, r.amount, r.next_date,
+                insert into bank_transactions (household, account_id, recurring_id, label, amount, gross, envelope_id, date, status)
+                values (r.household, r.account_id, r.id, r.label, r.amount, r.gross, r.envelope_id, r.next_date,
                         case when r.next_date <= current_date then 'done' else 'planned' end);
                 r.next_date := (r.next_date + case r.frequency
                     when 'weekly' then interval '7 days'
@@ -131,5 +178,20 @@
 
         update bank_transactions set status = 'done'
         where household = p_household and status = 'planned'
-          and recurring_id is not null and date <= current_date;
+          and recurring_id is not null and auto_post and date <= current_date;
+    end $$;
+
+    -- Corrige un virement d'un seul coup : montant (positif), libellé, date sur les deux mouvements.
+    -- Le sens est conservé (débit négatif, crédit positif) ; le trigger recalcule les soldes des deux comptes.
+    create function update_transfer(p_transfer uuid, p_amount numeric, p_label text, p_date date)
+    returns void language plpgsql as $$
+    begin
+        if p_amount is null or p_amount <= 0 then
+            raise exception 'Le montant d''un virement doit être positif';
+        end if;
+        update bank_transactions
+        set amount = case when amount < 0 then -p_amount else p_amount end,
+            label = p_label,
+            date = p_date
+        where transfer_id = p_transfer;
     end $$;

@@ -1,4 +1,5 @@
-import { useEffect, useState, useMemo, useRef, useCallback } from "react";
+import { useEffect, useState, useMemo, useRef, useCallback, useId } from "react";
+import { usePageTitle } from "../lib/usePageTitle";
 import { Footer } from "../components/ui/Footer";
 import { Header } from "../components/ui/Header";
 import Sidebar from "../components/ui/Sidebar";
@@ -69,10 +70,10 @@ const getStockStatus = (stock: Stock): StockStatus => {
 };
 
 const STATUS_META: Record<StockStatus, { label: string; bg: string }> = {
-  overstock:     { label: "Sur stock",           bg: "bg-green-500"  },
-  in_stock:      { label: "En stock",             bg: "bg-blue-500"   },
-  soon_to_buy:   { label: "À bientôt racheter",   bg: "bg-yellow-500" },
-  urgent_to_buy: { label: "À racheter urgent",    bg: "bg-red-500"    },
+  overstock:     { label: "Sur stock",           bg: "bg-green-700"  },
+  in_stock:      { label: "En stock",             bg: "bg-blue-600"   },
+  soon_to_buy:   { label: "À bientôt racheter",   bg: "bg-yellow-700" },
+  urgent_to_buy: { label: "À racheter urgent",    bg: "bg-red-700"    },
 };
 
 // ---------------------------------------------------------------------------
@@ -115,7 +116,7 @@ function useBarcodeScanner(onDetected: (ean: string) => void) {
 
       setScanning(true);
 
-      // @ts-ignore — BarcodeDetector pas encore dans les types TS stables
+      // @ts-expect-error — BarcodeDetector pas encore dans les types TS stables
       const detector = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e"] });
 
       const tick = async () => {
@@ -134,7 +135,7 @@ function useBarcodeScanner(onDetected: (ean: string) => void) {
       };
 
       rafRef.current = requestAnimationFrame(tick);
-    } catch (err) {
+    } catch {
       setError("Impossible d'accéder à la caméra. Vérifiez les permissions.");
       setScanning(false);
     }
@@ -150,6 +151,8 @@ function useBarcodeScanner(onDetected: (ean: string) => void) {
 // ---------------------------------------------------------------------------
 
 function Stocks() {
+  usePageTitle("Stocks");
+  const uid = useId();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [households, setHouseholds] = useState<Household[]>([]);
   const [selectedHousehold, setSelectedHousehold] = useState<string>("");
@@ -188,7 +191,6 @@ function Stocks() {
       setAddForm((prev) => ({ ...prev, ean }));
       await lookupEan(ean);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
 
@@ -427,19 +429,19 @@ function Stocks() {
   // ---------------------------------------------------------------------------
 
   return (
-    <div className="h-screen flex flex-col">
+    <div className="h-dvh flex flex-col">
       <Header page="Stocks" user={user} sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen} />
 
-      <main className="flex flex-1 overflow-hidden">
+      <div className="flex flex-1 overflow-hidden">
         <Sidebar sidebarOpen={sidebarOpen} setSidebarOpen={setSidebarOpen} />
 
-        <div className="flex flex-1 flex-col bg-[var(--bg-200)] p-4 md:p-6 overflow-auto">
+        <main id="contenu" tabIndex={-1} className="flex min-w-0 flex-1 flex-col bg-[var(--bg-900)] p-4 md:p-6 overflow-auto">
           <h1 className="text-white text-xl font-semibold mb-4">Gestion des Stocks</h1>
 
           {/* Sélecteur de foyer */}
           <div className="mb-4">
-            <label className="text-white block mb-2">Sélectionnez un foyer :</label>
-            <select
+            <label className="text-white block mb-2" htmlFor={`${uid}-1`}>Sélectionnez un foyer :</label>
+            <select id={`${uid}-1`}
               className="rounded bg-[var(--bg-700)] text-white p-2 w-full max-w-xs"
               value={selectedHousehold}
               onChange={(e) => loadStocks(e.target.value)}
@@ -457,21 +459,21 @@ function Stocks() {
           <div className="mb-4 bg-[var(--bg-700)] p-4 rounded-lg">
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
               <div>
-                <label className="text-white block mb-1">Rechercher</label>
-                <input
+                <label className="text-white block mb-1" htmlFor={`${uid}-2`}>Rechercher</label>
+                <input id={`${uid}-2`}
                   type="text"
                   placeholder="Nom ou EAN..."
                   value={searchTerm}
                   onChange={(e) => { setSearchTerm(e.target.value); setCurrentPage(1); }}
-                  className="w-full px-3 py-2 bg-[var(--bg-500)] text-white rounded"
+                  className="w-full px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded"
                 />
               </div>
               <div>
-                <label className="text-white block mb-1">Statut</label>
-                <select
+                <label className="text-white block mb-1" htmlFor={`${uid}-3`}>Statut</label>
+                <select id={`${uid}-3`}
                   value={statusFilter}
                   onChange={(e) => { setStatusFilter(e.target.value as StockStatus | "all"); setCurrentPage(1); }}
-                  className="w-full px-3 py-2 bg-[var(--bg-500)] text-white rounded"
+                  className="w-full px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded"
                 >
                   <option value="all">Tous les statuts</option>
                   {Object.entries(STATUS_META).map(([k, v]) => (
@@ -480,11 +482,11 @@ function Stocks() {
                 </select>
               </div>
               <div>
-                <label className="text-white block mb-1">Trier par</label>
-                <select
+                <label className="text-white block mb-1" htmlFor={`${uid}-4`}>Trier par</label>
+                <select id={`${uid}-4`}
                   value={sortBy}
                   onChange={(e) => { setSortBy(e.target.value as typeof sortBy); setCurrentPage(1); }}
-                  className="w-full px-3 py-2 bg-[var(--bg-500)] text-white rounded"
+                  className="w-full px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded"
                 >
                   <option value="productName">Nom du produit</option>
                   <option value="qty_in_stock">Quantité en stock</option>
@@ -492,11 +494,11 @@ function Stocks() {
                 </select>
               </div>
               <div>
-                <label className="text-white block mb-1">Ordre</label>
-                <select
+                <label className="text-white block mb-1" htmlFor={`${uid}-5`}>Ordre</label>
+                <select id={`${uid}-5`}
                   value={sortOrder}
                   onChange={(e) => { setSortOrder(e.target.value as "asc" | "desc"); setCurrentPage(1); }}
-                  className="w-full px-3 py-2 bg-[var(--bg-500)] text-white rounded"
+                  className="w-full px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded"
                 >
                   <option value="asc">Croissant</option>
                   <option value="desc">Décroissant</option>
@@ -509,7 +511,7 @@ function Stocks() {
           {!showAddForm && (
             <button
               onClick={() => { setShowAddForm(true); setAddForm(EMPTY_ADD_FORM); setEanLookupStatus("idle"); }}
-              className="mb-4 bg-blue-500 text-white px-4 py-2 rounded flex items-center gap-2 hover:bg-blue-600 w-fit"
+              className="mb-4 bg-blue-600 text-white px-4 py-2 rounded flex items-center gap-2 hover:bg-blue-700 w-fit"
             >
               ➕ Ajouter un produit
             </button>
@@ -524,21 +526,22 @@ function Stocks() {
 
               {/* --- EAN + scan --- */}
               <div className="mb-4">
-                <label className="text-gray-400 text-sm block mb-1">Code EAN</label>
+                <label htmlFor={`${uid}-ean`} className="text-gray-300 text-sm block mb-1">Code EAN</label>
                 <div className="flex gap-2">
                   <input
+                    id={`${uid}-ean`}
                     type="text"
                     placeholder="Ex : 3017620422003"
                     value={addForm.ean}
                     onChange={(e) => setAddForm((p) => ({ ...p, ean: e.target.value }))}
                     onBlur={(e) => lookupEan(e.target.value)}
-                    className="flex-1 px-3 py-2 bg-[var(--bg-500)] text-white rounded"
+                    className="flex-1 px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded"
                   />
                   <button
                     type="button"
                     onClick={scanning ? stopScan : startScan}
                     className={`px-3 py-2 rounded text-white text-sm font-medium ${
-                      scanning ? "bg-red-500 hover:bg-red-600" : "bg-indigo-500 hover:bg-indigo-600"
+                      scanning ? "bg-red-700 hover:bg-red-800" : "bg-indigo-600 hover:bg-indigo-700"
                     }`}
                   >
                     {scanning ? "⏹ Arrêter" : "📷 Scanner"}
@@ -547,7 +550,7 @@ function Stocks() {
 
                 {/* Feedback lookup */}
                 {eanLookupStatus === "loading" && (
-                  <p className="text-gray-400 text-xs mt-1">Recherche du produit…</p>
+                  <p className="text-gray-300 text-xs mt-1">Recherche du produit…</p>
                 )}
                 {eanLookupStatus === "found" && (
                   <p className="text-green-400 text-xs mt-1">✅ Produit trouvé — champs pré-remplis.</p>
@@ -556,7 +559,7 @@ function Stocks() {
                   <p className="text-yellow-400 text-xs mt-1">⚠️ Produit inconnu — remplissez les informations ci-dessous.</p>
                 )}
                 {scanError && (
-                  <p className="text-red-400 text-xs mt-1">⚠️ {scanError}</p>
+                  <p className="text-red-200 text-xs mt-1">⚠️ {scanError}</p>
                 )}
               </div>
 
@@ -578,38 +581,38 @@ function Stocks() {
               {/* --- Infos produit --- */}
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 mb-4">
                 <div className="md:col-span-2">
-                  <label className="text-gray-400 text-sm block mb-1">
-                    Nom du produit <span className="text-red-400">*</span>
+                  <label className="text-gray-300 text-sm block mb-1" htmlFor={`${uid}-6`}>
+                    Nom du produit <span className="text-red-200">*</span>
                   </label>
-                  <input
+                  <input id={`${uid}-6`}
                     type="text"
                     placeholder="Ex : Pâtes spaghetti 500g"
                     value={addForm.productName}
                     disabled={addForm.productExists}
                     onChange={(e) => setAddForm((p) => ({ ...p, productName: e.target.value }))}
-                    className="w-full px-3 py-2 bg-[var(--bg-500)] text-white rounded disabled:opacity-50"
+                    className="w-full px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded disabled:opacity-50"
                   />
                 </div>
                 <div>
-                  <label className="text-gray-400 text-sm block mb-1">Unité</label>
-                  <input
+                  <label className="text-gray-300 text-sm block mb-1" htmlFor={`${uid}-7`}>Unité</label>
+                  <input id={`${uid}-7`}
                     type="text"
                     placeholder="Ex : kg, L, pièce"
                     value={addForm.unit}
                     disabled={addForm.productExists}
                     onChange={(e) => setAddForm((p) => ({ ...p, unit: e.target.value }))}
-                    className="w-full px-3 py-2 bg-[var(--bg-500)] text-white rounded disabled:opacity-50"
+                    className="w-full px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded disabled:opacity-50"
                   />
                 </div>
                 <div>
-                  <label className="text-gray-400 text-sm block mb-1">Qté / unité d'achat</label>
-                  <input
+                  <label className="text-gray-300 text-sm block mb-1" htmlFor={`${uid}-8`}>Qté / unité d'achat</label>
+                  <input id={`${uid}-8`}
                     type="number"
                     min={0}
                     value={addForm.qtyPerPackage}
                     disabled={addForm.productExists}
                     onChange={(e) => setAddForm((p) => ({ ...p, qtyPerPackage: Number(e.target.value) }))}
-                    className="w-full px-3 py-2 bg-[var(--bg-500)] text-white rounded disabled:opacity-50"
+                    className="w-full px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded disabled:opacity-50"
                   />
                 </div>
               </div>
@@ -617,23 +620,23 @@ function Stocks() {
               {/* --- Infos stock --- */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
                 <div>
-                  <label className="text-gray-400 text-sm block mb-1">Quantité actuellement en stock</label>
-                  <input
+                  <label className="text-gray-300 text-sm block mb-1" htmlFor={`${uid}-9`}>Quantité actuellement en stock</label>
+                  <input id={`${uid}-9`}
                     type="number"
                     min={0}
                     value={addForm.qtyInStock}
                     onChange={(e) => setAddForm((p) => ({ ...p, qtyInStock: Number(e.target.value) }))}
-                    className="w-full px-3 py-2 bg-[var(--bg-500)] text-white rounded"
+                    className="w-full px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded"
                   />
                 </div>
                 <div>
-                  <label className="text-gray-400 text-sm block mb-1">Quantité souhaitée (seuil)</label>
-                  <input
+                  <label className="text-gray-300 text-sm block mb-1" htmlFor={`${uid}-10`}>Quantité souhaitée (seuil)</label>
+                  <input id={`${uid}-10`}
                     type="number"
                     min={1}
                     value={addForm.qtyNeeded}
                     onChange={(e) => setAddForm((p) => ({ ...p, qtyNeeded: Number(e.target.value) }))}
-                    className="w-full px-3 py-2 bg-[var(--bg-500)] text-white rounded"
+                    className="w-full px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded"
                   />
                 </div>
               </div>
@@ -642,7 +645,7 @@ function Stocks() {
                 <button
                   onClick={handleAddStock}
                   disabled={!addForm.productName.trim()}
-                  className="bg-green-500 text-white px-4 py-2 rounded hover:bg-green-600 disabled:opacity-50"
+                  className="bg-green-700 text-white px-4 py-2 rounded hover:bg-green-800 disabled:opacity-50"
                 >
                   ✅ Enregistrer
                 </button>
@@ -668,11 +671,11 @@ function Stocks() {
 
           {/* Liste des stocks */}
           {loading ? (
-            <div className="text-center py-10 text-gray-400">Chargement…</div>
+            <div role="status" className="text-center py-10 text-gray-300">Chargement…</div>
           ) : (
             <div className="space-y-4">
               {filteredStocks.length === 0 ? (
-                <div className="text-center py-6 text-gray-400">Aucun produit trouvé</div>
+                <div className="text-center py-6 text-gray-300">Aucun produit trouvé</div>
               ) : (
                 <>
                   {paginatedStocks.map((stock) => {
@@ -693,33 +696,33 @@ function Stocks() {
                           <>
                             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 mb-4">
                               <div className="md:col-span-2">
-                                <label className="text-gray-400 text-sm block mb-1">Produit</label>
+                                <p className="text-gray-300 text-sm block mb-1">Produit</p>
                                 {/* Le nom du produit n'est pas modifiable ici — il faut passer par la gestion produit */}
                                 <p className="text-white font-medium py-2">{editStock.productName}</p>
                               </div>
                               <div>
-                                <label className="text-gray-400 text-sm block mb-1">En stock</label>
-                                <input
+                                <label className="text-gray-300 text-sm block mb-1" htmlFor={`${uid}-11`}>En stock</label>
+                                <input id={`${uid}-11`}
                                   type="number"
                                   min={0}
                                   value={editStock.qty_in_stock}
                                   onChange={(e) => setEditStock({ ...editStock, qty_in_stock: Number(e.target.value) })}
-                                  className="w-full px-3 py-2 bg-[var(--bg-500)] text-white rounded"
+                                  className="w-full px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded"
                                 />
                               </div>
                               <div>
-                                <label className="text-gray-400 text-sm block mb-1">Nécessaire</label>
-                                <input
+                                <label className="text-gray-300 text-sm block mb-1" htmlFor={`${uid}-12`}>Nécessaire</label>
+                                <input id={`${uid}-12`}
                                   type="number"
                                   min={1}
                                   value={editStock.qty_needed}
                                   onChange={(e) => setEditStock({ ...editStock, qty_needed: Number(e.target.value) })}
-                                  className="w-full px-3 py-2 bg-[var(--bg-500)] text-white rounded"
+                                  className="w-full px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded"
                                 />
                               </div>
                             </div>
                             <div className="flex gap-2">
-                              <button onClick={saveEditing} className="bg-green-500 text-white px-4 py-2 rounded flex-1 hover:bg-green-600">
+                              <button onClick={saveEditing} className="bg-green-700 text-white px-4 py-2 rounded flex-1 hover:bg-green-800">
                                 ✅ Sauvegarder
                               </button>
                               <button onClick={cancelEditing} className="bg-gray-500 text-white px-4 py-2 rounded flex-1 hover:bg-gray-600">
@@ -732,26 +735,26 @@ function Stocks() {
                           <>
                             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-4 pr-24">
                               <div>
-                                <p className="text-gray-400 text-sm">Produit</p>
+                                <p className="text-gray-300 text-sm">Produit</p>
                                 <p className="text-white font-medium">{stock.productName}</p>
                                 {stock.ean && (
-                                  <p className="text-gray-500 text-xs">{stock.ean}</p>
+                                  <p className="text-gray-300 text-xs">{stock.ean}</p>
                                 )}
                               </div>
                               <div>
-                                <p className="text-gray-400 text-sm">En stock</p>
+                                <p className="text-gray-300 text-sm">En stock</p>
                                 <p className="text-white font-medium">
                                   {stock.qty_in_stock} {stock.unit}
                                 </p>
                               </div>
                               <div>
-                                <p className="text-gray-400 text-sm">Nécessaire</p>
+                                <p className="text-gray-300 text-sm">Nécessaire</p>
                                 <p className="text-white font-medium">
                                   {stock.qty_needed} {stock.unit}
                                 </p>
                               </div>
                               <div>
-                                <p className="text-gray-400 text-sm">Dernière MAJ</p>
+                                <p className="text-gray-300 text-sm">Dernière MAJ</p>
                                 <p className="text-white font-medium">
                                   {new Date(stock.last_updated).toLocaleDateString("fr-FR", {
                                     day: "2-digit",
@@ -764,13 +767,13 @@ function Stocks() {
                             <div className="flex gap-2">
                               <button
                                 onClick={() => startEditing(stock)}
-                                className="bg-blue-500 text-white px-4 py-2 rounded flex-1 flex items-center justify-center gap-2 hover:bg-blue-600"
+                                className="bg-blue-600 text-white px-4 py-2 rounded flex-1 flex items-center justify-center gap-2 hover:bg-blue-700"
                               >
                                 ✏️ Éditer
                               </button>
                               <button
                                 onClick={() => handleDeleteStock(stock)}
-                                className="bg-red-500 text-white px-4 py-2 rounded flex-1 flex items-center justify-center gap-2 hover:bg-red-600"
+                                className="bg-red-700 text-white px-4 py-2 rounded flex-1 flex items-center justify-center gap-2 hover:bg-red-800"
                               >
                                 🗑️ Supprimer
                               </button>
@@ -798,8 +801,8 @@ function Stocks() {
                             onClick={() => setCurrentPage(page)}
                             className={`px-3 py-1 border-t border-b border-gray-600 ${
                               currentPage === page
-                                ? "bg-blue-500 text-white"
-                                : "bg-[var(--bg-700)] text-white hover:bg-[var(--bg-500)]"
+                                ? "bg-blue-600 text-white"
+                                : "bg-[var(--bg-700)] text-white hover:bg-[var(--bg-600)]"
                             }`}
                           >
                             {page}
@@ -819,8 +822,8 @@ function Stocks() {
               )}
             </div>
           )}
-        </div>
-      </main>
+        </main>
+      </div>
 
       <Footer />
     </div>

@@ -1,47 +1,37 @@
+import { lazy, Suspense, type ReactNode } from "react";
 import { Routes, Route } from "react-router-dom";
-import Dashboard from "./pages/Dashboard";
-import Login from "./pages/Login";
 import ProtectedRoute from "./components/security/ProtectedRoute";
-import ErrorP from "./pages/Error";
-import Stocks from "./pages/Stocks";
-import Finance from "./pages/Finance";
-import Transactions from "./pages/Transactions";
+
+// Chargement à la demande : chaque page est un morceau de JS séparé, téléchargé seulement quand on la visite
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const Login = lazy(() => import("./pages/Login"));
+const ErrorP = lazy(() => import("./pages/Error"));
+const Stocks = lazy(() => import("./pages/Stocks"));
+const Finance = lazy(() => import("./pages/Finance"));
+const Envelopes = lazy(() => import("./pages/Envelopes"));
+const Transactions = lazy(() => import("./pages/Transactions"));
+const Placement = lazy(() => import("./pages/Placement"));
+const Monthly = lazy(() => import("./pages/Monthly"));
+
+const Private = ({ children }: { children: ReactNode }) => (
+  <ProtectedRoute profile="user">{children}</ProtectedRoute>
+);
 
 function App() {
   return (
-    <Routes>
-      <Route
-        path="/"
-        element={
-          <ProtectedRoute profile="user">
-            <Dashboard />
-          </ProtectedRoute>
-        }
-      />
-      {/* <Route path="/register" element={
-        //<ProtectedRoute profile="admin">
-          <Register />
-        //</ProtectedRoute>
-        } 
-      /> */}
-      <Route path="/login" element={<Login />} />
-      <Route path="/stocks" element={
-        <ProtectedRoute profile="user">
-          <Stocks />
-        </ProtectedRoute>
-      } />
-      <Route path="/finance" element={
-        <ProtectedRoute profile="user">
-          <Finance />
-        </ProtectedRoute>
-      } />
-      <Route path="/finance/transactions" element={
-        <ProtectedRoute profile="user">
-          <Transactions />
-        </ProtectedRoute>
-      } />
-      <Route path="*" element={<ErrorP code={404} message="Page not found"/>} />
-    </Routes>
+    <Suspense fallback={<p role="status" className="p-4 text-gray-300">Chargement…</p>}>
+      <Routes>
+        <Route path="/" element={<Private><Dashboard /></Private>} />
+        <Route path="/login" element={<Login />} />
+        <Route path="/stocks" element={<Private><Stocks /></Private>} />
+        <Route path="/finance" element={<Private><Finance /></Private>} />
+        <Route path="/finance/envelopes" element={<Private><Envelopes /></Private>} />
+        <Route path="/finance/transactions" element={<Private><Transactions /></Private>} />
+        <Route path="/finance/placement" element={<Private><Placement /></Private>} />
+        <Route path="/finance/monthly" element={<Private><Monthly /></Private>} />
+        <Route path="*" element={<ErrorP code={404} message="Page non trouvée" />} />
+      </Routes>
+    </Suspense>
   );
 }
 

@@ -1,4 +1,58 @@
 @import "tailwindcss";
 
-@import './components/layout/zonning.css';
 @import './themes/theme.css';
+
+/* Polices système : aucune police à télécharger */
+body {
+  background-color: var(--bg-900);
+  color: #fff;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+/* Focus visible sur tous les éléments interactifs (RGAA 10.7) : jaune, ≥ 6:1 sur les fonds sombres et les cartes */
+:focus-visible {
+  outline: 3px solid #fde047;
+  outline-offset: 2px;
+}
+
+/* Texte d'aide des champs lisible (≥ 4,5:1) */
+::placeholder {
+  color: #cbd5e1;
+  opacity: 1;
+}
+
+/* Écrans tactiles : cibles d'au moins 44 px */
+@media (pointer: coarse) {
+  button,
+  select,
+  input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+  summary,
+  [role="button"] {
+    min-height: 44px;
+  }
+  button {
+    min-width: 44px;
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: 1.5rem;
+    height: 1.5rem;
+  }
+}
+
+/* Respect de la préférence « réduire les animations » (RGAA 13.8) et moins de calcul graphique */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Cible du lien d'évitement et du changement de page : pas de cadre autour de toute la zone */
+#contenu:focus {
+  outline: none;
+}

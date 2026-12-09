@@ -2,13 +2,20 @@
 import { supabase } from "../lib/supabase";
 
 // parentId null = compte ; sinon = livret rattaché à ce compte
+export type Kind = "checking" | "savings" | "revolving" | "card";
+
 export type BankAccount = {
   id: string;
   household: string;
   parentId: string | null;
   name: string;
   bank: string;
-  balance: number;
+  balance: number; // négatif pour un crédit renouvelable (somme due)
+  kind: Kind;
+  interestRate: number | null; // % annuel
+  ceiling: number | null; // plafond de dépôt (savings) ou montant autorisé (revolving)
+  updatedAt: string; // dernière modification du solde (ISO)
+  position: number; // ordre d'affichage parmi les frères (comptes, ou livrets d'un même compte)
 };
 
 type Row = {
@@ -18,6 +25,11 @@ type Row = {
   name: string;
   bank: string | null;
   balance: number;
+  kind: Kind;
+  interest_rate: number | null;
+  ceiling: number | null;
+  updated_at: string;
+  position: number;
 };
 
 const toAccount = (r: Row): BankAccount => ({
@@ -27,13 +39,19 @@ const toAccount = (r: Row): BankAccount => ({
   name: r.name,
   bank: r.bank ?? "",
   balance: Number(r.balance),
+  kind: r.kind,
+  interestRate: r.interest_rate === null ? null : Number(r.interest_rate),
+  ceiling: r.ceiling === null ? null : Number(r.ceiling),
+  updatedAt: r.updated_at,
+  position: r.position,
 });
 
 export async function getBankAccounts(householdId: string): Promise<BankAccount[]> {
   const { data, error } = await supabase
     .from("bank_accounts")
-    .select("id, household, parent_id, name, bank, balance")
+    .select("id, household, parent_id, name, bank, balance, kind, interest_rate, ceiling, updated_at, position")
     .eq("household", householdId)
+    .order("position")
     .order("created_at");
 
   if (error) {
@@ -44,7 +62,7 @@ export async function getBankAccounts(householdId: string): Promise<BankAccount[
 }
 
 export async function addBankAccount(
-  a: Omit<BankAccount, "id">
+  a: Omit<BankAccount, "id" | "updatedAt">
 ): Promise<BankAccount> {
   const { data, error } = await supabase
     .from("bank_accounts")
@@ -54,6 +72,10 @@ export async function addBankAccount(
       name: a.name,
       bank: a.bank || null,
       balance: a.balance,
+      kind: a.kind,
+      interest_rate: a.interestRate,
+      ceiling: a.ceiling,
+      position: a.position,
     })
     .select()
     .single();
@@ -65,15 +87,37 @@ export async function addBankAccount(
   return toAccount(data);
 }
 
-export async function updateBankBalance(id: string, balance: number): Promise<void> {
+// Corrige les informations d'un compte/livret (pas le solde : voir « Correction de solde »)
+export async function updateBankAccount(
+  id: string,
+  a: Pick<BankAccount, "name" | "bank" | "kind" | "interestRate" | "ceiling">
+): Promise<void> {
   const { error } = await supabase
     .from("bank_accounts")
-    .update({ balance, updated_at: new Date().toISOString() })
+    .update({
+      name: a.name,
+      bank: a.bank || null,
+      kind: a.kind,
+      interest_rate: a.interestRate,
+      ceiling: a.ceiling,
+    })
     .eq("id", id);
 
   if (error) {
-    console.error("Erreur mise à jour solde:", error);
-    throw new Error("Impossible de mettre à jour le solde");
+    console.error("Erreur modification compte:", error);
+    throw new Error("Impossible de modifier le compte");
+  }
+}
+
+// Enregistre l'ordre d'affichage : ids dans l'ordre voulu (frères d'un même parent)
+export async function setBankPositions(ids: string[]): Promise<void> {
+  const results = await Promise.all(
+    ids.map((id, position) => supabase.from("bank_accounts").update({ position }).eq("id", id))
+  );
+  const failed = results.find((r) => r.error);
+  if (failed) {
+    console.error("Erreur ordre des comptes:", failed.error);
+    throw new Error("Impossible de changer l'ordre");
   }
 }
 
