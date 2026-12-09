@@ -11,13 +11,14 @@ import {
   deleteStock,
   getStocks,
   type Stock,
+  type StockWithProduct,
 } from "../services/stocksService";
 import {
-  getProduct,
   getProductByEan,
+  getProductByName,
   addProduct as createProduct,
-  type Product,
 } from "../services/productsService";
+import { isValidEan } from "../lib/ean";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -25,12 +26,11 @@ import {
 
 type StockStatus = "overstock" | "in_stock" | "soon_to_buy" | "urgent_to_buy";
 
-// Stock enrichi avec les données du produit associé
-type EnrichedStock = Stock & {
-  productName: string;
-  unit: string;
-  ean: string;
-};
+// Stock avec les données du produit associé (jointure faite par getStocks)
+type EnrichedStock = StockWithProduct;
+
+// Message lisible pour l'utilisateur à partir d'une erreur des services
+const errorText = (err: unknown) => (err instanceof Error ? err.message : "Une erreur est survenue");
 
 // Formulaire d'ajout : données produit + stock réunies
 interface AddForm {
@@ -63,6 +63,7 @@ const EMPTY_ADD_FORM: AddForm = {
 // ---------------------------------------------------------------------------
 
 const getStockStatus = (stock: Stock): StockStatus => {
+  if (stock.qty_needed <= 0) return stock.qty_in_stock > 0 ? "in_stock" : "urgent_to_buy"; // pas de seuil défini
   if (stock.qty_in_stock >= stock.qty_needed * 2) return "overstock";
   if (stock.qty_in_stock >= stock.qty_needed) return "in_stock";
   if (stock.qty_in_stock > 0) return "soon_to_buy";
@@ -162,6 +163,8 @@ function Stocks() {
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const loadSeq = useRef(0); // ignore la réponse d'un foyer si l'utilisateur en a déjà changé
 
   // --- Édition inline ---
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -203,6 +206,10 @@ function Stocks() {
 
   const lookupEan = async (ean: string) => {
     if (!ean.trim()) return;
+    if (!isValidEan(ean.trim())) {
+      setEanLookupStatus("idle"); // code-barres invalide : signalé sous le champ, pas de requête inutile
+      return;
+    }
     setEanLookupStatus("loading");
     try {
       const results = await getProductByEan(ean.trim());
@@ -211,7 +218,7 @@ function Stocks() {
         setAddForm((prev) => ({
           ...prev,
           ean,
-          productName: p.name ?? p.productId,
+          productName: p.name,
           unit: p.unit,
           qtyPerPackage: p.qty,
           productId: p.productId,
@@ -241,36 +248,19 @@ function Stocks() {
 
   const loadStocks = async (householdId: string) => {
     if (!householdId) return;
+    const seq = ++loadSeq.current;
     setLoading(true);
+    setError("");
     setSelectedHousehold(householdId);
     setCurrentPage(1);
 
     try {
-      const stocks: Stock[] = await getStocks(householdId);
-
-      // Enrichissement : on récupère le produit de chaque stock
-      const enriched: EnrichedStock[] = await Promise.all(
-        stocks.map(async (s) => {
-          try {
-            const products = await getProduct(s.productId);
-            const p: Product | undefined = products[0];
-            return {
-              ...s,
-              productName: p?.name ?? p?.productId ?? s.productId,
-              unit: p?.unit ?? "",
-              ean: p?.ean ?? "",
-            };
-          } catch {
-            return { ...s, productName: s.productId, unit: "", ean: "" };
-          }
-        })
-      );
-
-      setEnrichedStocks(enriched);
+      const stocks = await getStocks(householdId);
+      if (seq === loadSeq.current) setEnrichedStocks(stocks);
     } catch (err) {
-      console.error("Erreur chargement stocks :", err);
+      if (seq === loadSeq.current) setError(errorText(err));
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   };
 
@@ -279,41 +269,38 @@ function Stocks() {
   // ---------------------------------------------------------------------------
 
   const handleAddStock = async () => {
-    if (!selectedHousehold || !addForm.productName.trim()) return;
+    const name = addForm.productName.trim();
+    const ean = addForm.ean.trim();
+    if (!selectedHousehold || !name) return;
+    if (ean && !isValidEan(ean)) return setError("Code-barres invalide : vérifiez les chiffres.");
+    if (addForm.qtyInStock < 0 || addForm.qtyNeeded < 0) return setError("Les quantités ne peuvent pas être négatives.");
+    setError("");
 
     try {
       let productId = addForm.productId;
 
-      // Créer le produit s'il n'existe pas encore
       if (!addForm.productExists) {
-        const newProduct = await createProduct({
-          productId: "", // sera généré par la base
-          name: addForm.productName.trim(),
-          ean: addForm.ean.trim(),
-          qty: addForm.qtyPerPackage,
-          unit: addForm.unit.trim(),
-          created_at: new Date().toISOString(),
-        });
-        productId = newProduct.productId;
+        // Réutilise le produit s'il existe déjà (même code-barres, ou même nom) : le catalogue est partagé
+        // entre foyers, et créer un doublon échouerait sur l'unicité
+        const existing = (ean ? (await getProductByEan(ean))[0] : undefined) ?? (await getProductByName(name))[0];
+        productId = existing
+          ? existing.productId
+          : (await createProduct({ name, ean, qty: addForm.qtyPerPackage, unit: addForm.unit })).productId;
       }
 
-      await addStock(
-        {
-          householdId: selectedHousehold,
-          productId,
-          qty_in_stock: addForm.qtyInStock,
-          qty_needed: addForm.qtyNeeded,
-          last_updated: new Date().toISOString().split("T")[0],
-        },
-        selectedHousehold
-      );
+      await addStock({
+        householdId: selectedHousehold,
+        productId,
+        qty_in_stock: addForm.qtyInStock,
+        qty_needed: addForm.qtyNeeded,
+      });
 
       setAddForm(EMPTY_ADD_FORM);
       setEanLookupStatus("idle");
       setShowAddForm(false);
       await loadStocks(selectedHousehold);
     } catch (err) {
-      console.error("Erreur ajout stock :", err);
+      setError(errorText(err));
     }
   };
 
@@ -330,13 +317,17 @@ function Stocks() {
 
   const saveEditing = async () => {
     if (!editStock) return;
+    if (editStock.qty_in_stock < 0 || editStock.qty_needed < 0) {
+      return setError("Les quantités ne peuvent pas être négatives.");
+    }
+    setError("");
     try {
       await updateStock(editStock);
       await loadStocks(selectedHousehold);
       setEditingKey(null);
       setEditStock(null);
     } catch (err) {
-      console.error("Erreur sauvegarde :", err);
+      setError(errorText(err));
     }
   };
 
@@ -347,11 +338,12 @@ function Stocks() {
 
   const handleDeleteStock = async (s: EnrichedStock) => {
     if (!confirm(`Supprimer "${s.productName}" du stock ?`)) return;
+    setError("");
     try {
       await deleteStock(s);
       await loadStocks(selectedHousehold);
     } catch (err) {
-      console.error("Erreur suppression :", err);
+      setError(errorText(err));
     }
   };
 
@@ -419,7 +411,7 @@ function Stocks() {
           loadStocks(userHouseholds[0].id);
         }
       } catch (err) {
-        console.error("Erreur init :", err);
+        setError(errorText(err));
       }
     })();
   }, []);
@@ -437,6 +429,12 @@ function Stocks() {
 
         <main id="contenu" tabIndex={-1} className="flex min-w-0 flex-1 flex-col bg-[var(--bg-900)] p-4 md:p-6 overflow-auto">
           <h1 className="text-white text-xl font-semibold mb-4">Gestion des Stocks</h1>
+
+          {error && (
+            <p role="alert" className="mb-4 rounded bg-[var(--bg-800)] border border-red-200 p-3 text-red-200">
+              ⚠️ {error}
+            </p>
+          )}
 
           {/* Sélecteur de foyer */}
           <div className="mb-4">
@@ -548,6 +546,12 @@ function Stocks() {
                   </button>
                 </div>
 
+                {addForm.ean.trim() && !isValidEan(addForm.ean.trim()) && (
+                  <p className="text-yellow-400 text-xs mt-1">
+                    ⚠️ Code-barres invalide (8, 12, 13 ou 14 chiffres avec une clé de contrôle correcte).
+                  </p>
+                )}
+
                 {/* Feedback lookup */}
                 {eanLookupStatus === "loading" && (
                   <p className="text-gray-300 text-xs mt-1">Recherche du produit…</p>
@@ -609,6 +613,7 @@ function Stocks() {
                   <input id={`${uid}-8`}
                     type="number"
                     min={0}
+                    step="any"
                     value={addForm.qtyPerPackage}
                     disabled={addForm.productExists}
                     onChange={(e) => setAddForm((p) => ({ ...p, qtyPerPackage: Number(e.target.value) }))}
@@ -624,6 +629,7 @@ function Stocks() {
                   <input id={`${uid}-9`}
                     type="number"
                     min={0}
+                    step="any"
                     value={addForm.qtyInStock}
                     onChange={(e) => setAddForm((p) => ({ ...p, qtyInStock: Number(e.target.value) }))}
                     className="w-full px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded"
@@ -633,7 +639,8 @@ function Stocks() {
                   <label className="text-gray-300 text-sm block mb-1" htmlFor={`${uid}-10`}>Quantité souhaitée (seuil)</label>
                   <input id={`${uid}-10`}
                     type="number"
-                    min={1}
+                    min={0}
+                    step="any"
                     value={addForm.qtyNeeded}
                     onChange={(e) => setAddForm((p) => ({ ...p, qtyNeeded: Number(e.target.value) }))}
                     className="w-full px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded"
@@ -683,7 +690,6 @@ function Stocks() {
                     const isEditing = editingKey === key;
                     const status = getStockStatus(stock);
                     const meta = STATUS_META[status];
-                    console.log("Rendering stock", stock, "status:", status);
                     return (
                       <div key={key} className="bg-[var(--bg-700)] rounded-lg p-4 relative">
                         {/* Badge statut */}
@@ -705,6 +711,7 @@ function Stocks() {
                                 <input id={`${uid}-11`}
                                   type="number"
                                   min={0}
+                                  step="any"
                                   value={editStock.qty_in_stock}
                                   onChange={(e) => setEditStock({ ...editStock, qty_in_stock: Number(e.target.value) })}
                                   className="w-full px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded"
@@ -714,7 +721,8 @@ function Stocks() {
                                 <label className="text-gray-300 text-sm block mb-1" htmlFor={`${uid}-12`}>Nécessaire</label>
                                 <input id={`${uid}-12`}
                                   type="number"
-                                  min={1}
+                                  min={0}
+                                  step="any"
                                   value={editStock.qty_needed}
                                   onChange={(e) => setEditStock({ ...editStock, qty_needed: Number(e.target.value) })}
                                   className="w-full px-3 py-2 bg-[var(--bg-900)] border border-[var(--bg-400)] text-white rounded"

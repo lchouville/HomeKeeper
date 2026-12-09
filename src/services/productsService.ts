@@ -1,106 +1,75 @@
 // src/services/productsService.ts
 import { supabase } from "../lib/supabase";
 
+// Catalogue de produits partagé entre les foyers (un produit = un nom, éventuellement un code-barres)
 export type Product = {
   productId: string;
   name: string;
-  ean:string;
-  qty: number;
-  unit:string;
+  ean: string;
+  qty: number; // quantité par unité d'achat
+  unit: string;
   created_at: string;
 };
 
-export async function addProduct(product: Product): Promise<Product> {
+type Row = {
+  product: string;
+  name: string;
+  ean: string | null;
+  qty: number | string | null;
+  unit: string | null;
+  created_at: string;
+};
+
+const COLUMNS = "product, name, ean, qty, unit, created_at";
+
+const toProduct = (r: Row): Product => ({
+  productId: r.product,
+  name: r.name,
+  ean: r.ean ?? "",
+  qty: Number(r.qty ?? 0),
+  unit: r.unit ?? "",
+  created_at: r.created_at,
+});
+
+export async function addProduct(p: Pick<Product, "name" | "ean" | "qty" | "unit">): Promise<Product> {
   const { data, error } = await supabase
     .from("products")
     .insert({
-      ean: product.ean,
-      productId: product.productId,
-      name: product.name,
-      qty: product.qty,
-      unit: product.unit,
+      name: p.name.trim(),
+      ean: p.ean.trim() || null, // pas de chaîne vide : le code-barres est unique
+      qty: p.qty,
+      unit: p.unit.trim() || null,
     })
-    .select()
+    .select(COLUMNS)
     .single();
 
   if (error) {
     console.error("Erreur création produit:", error);
-    throw new Error("Impossible de créer le produit");
+    // 23505 = nom ou code-barres déjà utilisé
+    throw new Error(
+      error.code === "23505" ? "Un produit porte déjà ce nom ou ce code-barres" : "Impossible de créer le produit"
+    );
   }
-
-  if (!data) {
-    throw new Error("Aucun produit créé");
-  }
-
-  return {
-    productId: data.productId,
-    name: data.name,
-    ean: data.ean,
-    qty: data.qty,
-    unit: data.unit,
-    created_at: data.created_at
-  };
-}
-
-export async function getProduct(productId: string): Promise<Product[]> {
-    console.log("Récupération du produit avec ID:", productId);
-    const { data, error } = await supabase
-    .from("products")
-    .select(`
-      product,
-      name,
-      ean,
-      qty,
-      unit,
-      created_at
-    `)
-    .eq("product", productId);
-
-  if (error) {
-    console.error("Erreur récupération stocks:", error);
-    throw new Error("Impossible de récupérer les stocks");
-  }
-
-  if (!data) return [];
-
-  const product = data.map((item) => ({
-    productId: item.product,
-    name: item.name,
-    ean: item.ean,
-    qty: item.qty,
-    unit: item.unit,
-    created_at: item.created_at
-  }));
-  console.log("Produit récupéré:", product);
-  return product;
+  return toProduct(data);
 }
 
 export async function getProductByEan(ean: string): Promise<Product[]> {
-    const { data, error } = await supabase
-    .from("products")
-    .select(`
-      product,
-      name,
-      ean,
-      qty,
-      unit,
-      created_at
-    `)
-    .eq("ean", ean);
-
+  const { data, error } = await supabase.from("products").select(COLUMNS).eq("ean", ean);
   if (error) {
-    console.error("Erreur récupération stocks:", error);
-    throw new Error("Impossible de récupérer les stocks");
+    console.error("Erreur recherche produit par code-barres:", error);
+    throw new Error("Impossible de rechercher le produit");
   }
+  return (data ?? []).map(toProduct);
+}
 
-  if (!data) return [];
-  
-  return data.map((item) => ({
-    productId: item.product,
-    name: item.name,
-    ean: item.ean,
-    qty: item.qty,
-    unit: item.unit,
-    created_at: item.created_at
-  }));
+// Recherche par nom exact, sans tenir compte de la casse : sert à réutiliser un produit existant
+// plutôt que d'en créer un doublon.
+export async function getProductByName(name: string): Promise<Product[]> {
+  const escaped = name.trim().replace(/[\\%_]/g, "\\$&"); // ilike : % et _ sont des jokers
+  const { data, error } = await supabase.from("products").select(COLUMNS).ilike("name", escaped);
+  if (error) {
+    console.error("Erreur recherche produit par nom:", error);
+    throw new Error("Impossible de rechercher le produit");
+  }
+  return (data ?? []).map(toProduct);
 }
