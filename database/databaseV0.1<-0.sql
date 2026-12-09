@@ -37,14 +37,15 @@
     -- Create product column
     alter table stocks
     add column product uuid;
-    -- Create existing product in product table
-    insert into products (id, name)
-    select gen_random_uuid(), product_name
+    -- Create existing product in product table. The unit lived on each stock row and is dropped below:
+    -- carry it over to the product (the most used one if several households used different units).
+    insert into products (name, unit)
+    select product_name, mode() within group (order by unit)
     from stocks
     group by product_name;
     -- Link the new product with stocks
     update stocks s
-    set product = p.id
+    set product = p.product
     from products p
     where p.name = s.product_name;
     -- Drop actual PK
@@ -63,5 +64,5 @@
     alter table stocks
     add constraint stocks_product_fkey
     foreign key (product)
-    references products(id)
+    references products(product)
     on delete cascade;
