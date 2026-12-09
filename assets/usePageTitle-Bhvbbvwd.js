@@ -1,0 +1,1 @@
+import{r}from"./index-Cv2hmDfS.js";let t=!0;function u(e){r.useEffect(()=>{if(document.title=`${e} – HomeKeeper`,t){t=!1;return}document.getElementById("contenu")?.focus({preventScroll:!0})},[e])}export{u};
