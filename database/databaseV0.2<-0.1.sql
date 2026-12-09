@@ -195,3 +195,56 @@
             date = p_date
         where transfer_id = p_transfer;
     end $$;
+
+--##############################--
+--# Correctifs gestion du stock #--
+--##############################--
+-- products : les policies V0.1 testaient auth.role() = 'user' / 'admin'. Or auth.role() vaut
+-- 'authenticated' pour tout utilisateur connecté : la table était illisible et non inscriptible.
+-- Le catalogue est partagé entre foyers : lecture et création pour tout utilisateur connecté ;
+-- modification et suppression réservées aux admins (supprimer un produit supprime les stocks de tous les foyers).
+
+    drop policy "user can create a product" on products;
+    drop policy "user can read a product" on products;
+    drop policy "user can update a product" on products;
+    drop policy "user can delete a product" on products;
+
+    create policy "authenticated can read products"
+    on products for select to authenticated
+    using (true);
+
+    create policy "authenticated can create products"
+    on products for insert to authenticated
+    with check (true);
+
+    create policy "admin can update products"
+    on products for update to authenticated
+    using (exists (select 1 from profiles where id = auth.uid() and role = 'admin'))
+    with check (exists (select 1 from profiles where id = auth.uid() and role = 'admin'));
+
+    create policy "admin can delete products"
+    on products for delete to authenticated
+    using (exists (select 1 from profiles where id = auth.uid() and role = 'admin'));
+
+    -- Un produit par nom (sans tenir compte de la casse) et par code-barres
+    create unique index if not exists products_name_unique on products (lower(name));
+    create unique index if not exists products_ean_unique on products (ean) where ean is not null;
+
+    -- Quantités décimales (kg, L…), jamais négatives
+    alter table stocks
+        alter column qty_needed type numeric(10,2),
+        alter column qty_available type numeric(10,2),
+        add constraint stocks_qty_positive check (qty_needed >= 0 and qty_available >= 0);
+    alter table products alter column qty type numeric(10,2);
+
+    -- updated_at suit toute modification d'un stock, quel que soit le client
+    create function touch_updated_at() returns trigger
+    language plpgsql as $$
+    begin
+        new.updated_at := now();
+        return new;
+    end $$;
+
+    create trigger trigger_stocks_touch_updated_at
+    before update on stocks
+    for each row execute function touch_updated_at();
