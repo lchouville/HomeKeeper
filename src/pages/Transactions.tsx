@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useState, useId } from "react";
+import CollapsibleFilters from "../components/ui/CollapsibleFilters";
 import { usePageTitle } from "../lib/usePageTitle";
 import { Footer } from "../components/ui/Footer";
 import { Header } from "../components/ui/Header";
@@ -800,7 +801,9 @@ function Transactions() {
           )}
 
           {selectedHousehold && (
-            <div className="mb-4 bg-[var(--bg-700)] p-4 rounded-lg">
+            <CollapsibleFilters
+              activeCount={[q, accFilter, envFilter, dirFilter !== "all"].filter(Boolean).length}
+            >
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                 <div>
                   <label className={label} htmlFor={`${uid}-18`}>Rechercher</label>
@@ -931,7 +934,7 @@ function Transactions() {
                   ✖ Effacer les filtres
                 </button>
               )}
-            </div>
+            </CollapsibleFilters>
           )}
 
           {loading ? (

@@ -11,9 +11,12 @@ export type Stock = {
 
 // Stock avec les informations du produit, lues en une seule requête (jointure)
 export type StockWithProduct = Stock & {
-  productName: string;
-  ean: string;
+  productName: string; // nom du catalogue (partagé entre foyers)
+  customName: string | null; // titre propre à ce foyer, s'il en a donné un
+  displayName: string; // ce qu'on affiche : le titre du foyer, sinon le nom du catalogue
+  eans: string[]; // tous les codes-barres du produit
   unit: string;
+  unitPrice: number | null; // prix d'une unité de stock, propre à ce foyer
 };
 
 type Row = {
@@ -22,13 +25,15 @@ type Row = {
   qty_needed: number | string;
   qty_available: number | string;
   updated_at: string;
-  products: { name: string; ean: string | null; unit: string | null } | null;
+  custom_name: string | null;
+  unit_price: number | string | null;
+  products: { name: string; unit: string | null; product_eans: { ean: string }[] | null } | null;
 };
 
 export async function getStocks(householdId: string): Promise<StockWithProduct[]> {
   const { data, error } = await supabase
     .from("stocks")
-    .select("household, product, qty_needed, qty_available, updated_at, products(name, ean, unit)")
+    .select("household, product, qty_needed, qty_available, updated_at, custom_name, unit_price, products(name, unit, product_eans(ean))")
     .eq("household", householdId)
     .returns<Row[]>();
 
@@ -44,19 +49,28 @@ export async function getStocks(householdId: string): Promise<StockWithProduct[]
     qty_in_stock: Number(r.qty_available),
     last_updated: r.updated_at,
     productName: r.products?.name ?? "Produit inconnu",
-    ean: r.products?.ean ?? "",
+    customName: r.custom_name,
+    displayName: r.custom_name ?? r.products?.name ?? "Produit inconnu",
+    eans: (r.products?.product_eans ?? []).map((e) => e.ean).sort(),
     unit: r.products?.unit ?? "",
+    unitPrice: r.unit_price === null ? null : Number(r.unit_price),
   }));
 }
 
+// Ajoute au stock. `counted` : la quantité de départ est-elle un achat (comptée dans le suivi) ou un stock de départ ?
 export async function addStock(
-  s: Pick<Stock, "householdId" | "productId" | "qty_needed" | "qty_in_stock">
+  s: Pick<Stock, "householdId" | "productId" | "qty_needed" | "qty_in_stock"> & {
+    counted?: boolean;
+    unitPrice?: number | null;
+  }
 ): Promise<void> {
-  const { error } = await supabase.from("stocks").insert({
-    household: s.householdId,
-    product: s.productId,
-    qty_needed: s.qty_needed,
-    qty_available: s.qty_in_stock,
+  const { error } = await supabase.rpc("add_stock_item", {
+    p_household: s.householdId,
+    p_product: s.productId,
+    p_needed: s.qty_needed,
+    p_qty: s.qty_in_stock,
+    p_counted: s.counted ?? false,
+    p_unit_price: s.unitPrice ?? null,
   });
 
   if (error) {
@@ -68,15 +82,24 @@ export async function addStock(
   }
 }
 
-// La date de mise à jour est posée par la base (trigger), pas par le client
+// Met à jour la ligne et journalise l'écart de quantité (achat si hausse, utilisation si baisse). `correction` :
+// l'écart est un ajustement, non compté dans le suivi. La date de mise à jour est posée par la base (trigger).
 export async function updateStock(
-  s: Pick<Stock, "householdId" | "productId" | "qty_needed" | "qty_in_stock">
+  s: Pick<Stock, "householdId" | "productId" | "qty_needed" | "qty_in_stock"> & {
+    customName: string | null;
+    unitPrice: number | null;
+    correction?: boolean;
+  }
 ): Promise<void> {
-  const { error } = await supabase
-    .from("stocks")
-    .update({ qty_available: s.qty_in_stock, qty_needed: s.qty_needed })
-    .eq("household", s.householdId)
-    .eq("product", s.productId);
+  const { error } = await supabase.rpc("update_stock_item", {
+    p_household: s.householdId,
+    p_product: s.productId,
+    p_qty: s.qty_in_stock,
+    p_needed: s.qty_needed,
+    p_custom_name: s.customName,
+    p_unit_price: s.unitPrice,
+    p_correction: s.correction ?? false,
+  });
 
   if (error) {
     console.error("Erreur mise à jour du stock:", error);

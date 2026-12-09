@@ -38,7 +38,16 @@ export default function Sidebar({ sidebarOpen, setSidebarOpen }: SidebarProps) {
         { name: "Suivi mensuel", path: "/finance/monthly" },
       ],
     },
-    { name: "Stock", path: "/stocks", icon: Package },
+    {
+      name: "Stock",
+      path: "/stocks",
+      icon: Package,
+      children: [
+        { name: "Stock du foyer", path: "/stocks" },
+        { name: "Produits", path: "/stocks/products" },
+        { name: "Suivi mensuel", path: "/stocks/monthly" },
+      ],
+    },
     { name: "Courses", path: "/courses", icon: ShoppingCart },
   ];
 
