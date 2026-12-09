@@ -129,44 +129,6 @@
     for delete
     using (profile_id = auth.uid());
 
---################--
---# Stocks table #--
---################--
-
-    create table stocks (
-    household uuid references households(id) on delete cascade,
-    product uuid references products(id)  on delete cascade,
-    qty_needed float not null default 0,
-    qty_available float not null default 0,
-    created_at timestamptz default now(),
-    updated_at timestamptz default now(),
-    primary key (household,product)
-    );
-
-    alter table stocks enable row level security;
-
-    -- CRUD
-    create policy "Household members can insert stocks of their household"
-    on stocks
-    for insert
-    with check (household in (select household_id from household_members where profile_id = auth.uid
-    ()));
-
-    create policy "Household members can read stocks of their household"
-    on stocks
-    for select
-    using (household in (select household_id from household_members where profile_id = auth.uid()));
-
-    create policy "Household members can update stocks of their household"
-    on stocks
-    for update
-    using (household in (select household_id from household_members where profile_id = auth.uid()));
-
-    create policy "Household members can delete stocks of their household"
-    on stocks
-    for delete
-    using (household in (select household_id from household_members where profile_id = auth.uid()));
-
 --############--
 --# Products #--
 --############--
@@ -202,6 +164,43 @@
     for update
     with check (auth.role() = 'user' or auth.role() = 'admin');
 
+--################--
+--# Stocks table #--
+--################--
+
+    create table stocks (
+    household uuid references households(id) on delete cascade,
+    product uuid references products(product)  on delete cascade,
+    qty_needed float not null default 0,
+    qty_available float not null default 0,
+    created_at timestamptz default now(),
+    updated_at timestamptz default now(),
+    primary key (household,product)
+    );
+
+    alter table stocks enable row level security;
+
+    -- CRUD
+    create policy "Household members can insert stocks of their household"
+    on stocks
+    for insert
+    with check (household in (select household_id from household_members where profile_id = auth.uid
+    ()));
+
+    create policy "Household members can read stocks of their household"
+    on stocks
+    for select
+    using (household in (select household_id from household_members where profile_id = auth.uid()));
+
+    create policy "Household members can update stocks of their household"
+    on stocks
+    for update
+    using (household in (select household_id from household_members where profile_id = auth.uid()));
+
+    create policy "Household members can delete stocks of their household"
+    on stocks
+    for delete
+    using (household in (select household_id from household_members where profile_id = auth.uid()));
 
 --#################--
 --# Bank accounts #--
