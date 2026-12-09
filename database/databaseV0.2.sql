@@ -400,3 +400,219 @@
             date = p_date
         where transfer_id = p_transfer;
     end $$;
+
+--##############################--
+--# Correctifs gestion du stock #--
+--##############################--
+-- products : les policies V0.1 testaient auth.role() = 'user' / 'admin'. Or auth.role() vaut
+-- 'authenticated' pour tout utilisateur connecté : la table était illisible et non inscriptible.
+-- Le catalogue est partagé entre foyers : lecture et création pour tout utilisateur connecté.
+-- Modification et suppression d'un produit : admins, ou tout utilisateur tant qu'AUCUN AUTRE foyer que les
+-- siens ne l'utilise (supprimer un produit supprime les stocks qui s'y rapportent).
+
+    drop policy "user can create a product" on products;
+    drop policy "user can read a product" on products;
+    drop policy "user can update a product" on products;
+    drop policy "user can delete a product" on products;
+
+    create function is_admin() returns boolean
+    language sql stable security definer set search_path = public as $$
+        select exists (select 1 from profiles where id = auth.uid() and role = 'admin');
+    $$;
+
+    -- Le produit est-il dans le stock d'un foyer dont l'appelant n'est PAS membre ? (SECURITY DEFINER : la RLS
+    -- de stocks masquerait justement ces lignes à l'appelant)
+    create function product_used_elsewhere(p_product uuid) returns boolean
+    language sql stable security definer set search_path = public as $$
+        select exists (
+            select 1 from stocks s
+            where s.product = p_product
+              and not exists (
+                  select 1 from household_members m
+                  where m.household_id = s.household and m.profile_id = auth.uid()
+              )
+        );
+    $$;
+
+    -- Tous les produits utilisés par un autre foyer (pour griser la modification côté interface)
+    create function products_used_elsewhere() returns setof uuid
+    language sql stable security definer set search_path = public as $$
+        select distinct s.product from stocks s
+        where not exists (
+            select 1 from household_members m
+            where m.household_id = s.household and m.profile_id = auth.uid()
+        );
+    $$;
+
+    revoke execute on function is_admin(), product_used_elsewhere(uuid), products_used_elsewhere() from public, anon;
+    grant execute on function is_admin(), product_used_elsewhere(uuid), products_used_elsewhere() to authenticated;
+
+    create policy "authenticated can read products"
+    on products for select to authenticated
+    using (true);
+
+    create policy "authenticated can create products"
+    on products for insert to authenticated
+    with check (true);
+
+    create policy "update products not used by other households"
+    on products for update to authenticated
+    using (is_admin() or not product_used_elsewhere(product))
+    with check (is_admin() or not product_used_elsewhere(product));
+
+    create policy "delete products not used by other households"
+    on products for delete to authenticated
+    using (is_admin() or not product_used_elsewhere(product));
+
+    -- Un produit par nom (sans tenir compte de la casse)
+    create unique index if not exists products_name_unique on products (lower(name));
+
+    -- Plusieurs codes-barres par produit (ex. un pot de crème 500 ml de deux marques) : un code-barres
+    -- désigne un seul produit, un produit peut en avoir plusieurs. Remplace products.ean.
+    create table product_eans (
+        ean text primary key check (length(trim(ean)) > 0),
+        product uuid not null references products(product) on delete cascade,
+        created_at timestamptz default now()
+    );
+
+    create index on product_eans (product);
+
+    alter table product_eans enable row level security;
+
+    create policy "authenticated can read product eans"
+    on product_eans for select to authenticated
+    using (true);
+
+    create policy "authenticated can attach product eans"
+    on product_eans for insert to authenticated
+    with check (true);
+
+    -- retirer un code-barres : même règle que pour le produit (il sert à le retrouver chez les autres foyers)
+    create policy "delete product eans of products not used by other households"
+    on product_eans for delete to authenticated
+    using (is_admin() or not product_used_elsewhere(product));
+
+    insert into product_eans (ean, product)
+    select ean, product from products where ean is not null and length(trim(ean)) > 0;
+
+    alter table products drop column ean;
+
+    -- Crée un produit et son premier code-barres d'un seul coup : tout ou rien (pas de produit orphelin si
+    -- le code-barres est déjà pris). Les policies s'appliquent à l'appelant.
+    create function add_product(p_name text, p_qty numeric, p_unit text, p_ean text default null)
+    returns uuid language plpgsql as $$
+    declare
+        v_product uuid;
+    begin
+        insert into products (name, qty, unit)
+        values (trim(p_name), p_qty, nullif(trim(coalesce(p_unit, '')), ''))
+        returning product into v_product;
+
+        if p_ean is not null and length(trim(p_ean)) > 0 then
+            insert into product_eans (ean, product) values (trim(p_ean), v_product);
+        end if;
+        return v_product;
+    end $$;
+
+    -- Quantités décimales (kg, L…), jamais négatives
+    alter table stocks
+        alter column qty_needed type numeric(10,2),
+        alter column qty_available type numeric(10,2),
+        add constraint stocks_qty_positive check (qty_needed >= 0 and qty_available >= 0);
+    alter table products alter column qty type numeric(10,2);
+
+    -- Titre du produit propre à un foyer : quand un produit est partagé entre foyers, chacun peut l'appeler
+    -- à sa façon sans toucher au catalogue (null = nom du catalogue). Couvert par les policies de stocks.
+    alter table stocks
+        add column custom_name text check (custom_name is null or length(trim(custom_name)) > 0);
+
+    -- updated_at suit toute modification d'un stock, quel que soit le client
+    create function touch_updated_at() returns trigger
+    language plpgsql as $$
+    begin
+        new.updated_at := now();
+        return new;
+    end $$;
+
+    create trigger trigger_stocks_touch_updated_at
+    before update on stocks
+    for each row execute function touch_updated_at();
+
+--#############################--
+--# Suivi mensuel des stocks    #--
+--#############################--
+-- Prix d'une unité de stock, propre à chaque foyer (stocks est déjà par foyer). Sert à valoriser les achats.
+    alter table stocks add column unit_price numeric(10,2) check (unit_price >= 0);
+
+-- Journal des mouvements de stock : une ligne à chaque changement de quantité.
+--   purchase   = achat (hausse comptée)         use     = utilisation (baisse comptée)
+--   correction = ajustement non compté          initial = stock de départ, non compté
+-- unit_price est le prix EN VIGUEUR au moment du mouvement : changer le prix plus tard ne réécrit pas le passé.
+-- Le journal survit au retrait d'un produit du stock (rattaché au foyer et au produit, pas à la ligne de stock).
+    create table stock_movements (
+        id uuid primary key default gen_random_uuid(),
+        household uuid not null references households(id) on delete cascade,
+        product uuid not null references products(product) on delete cascade,
+        delta numeric(10,2) not null check (delta <> 0),
+        kind text not null check (kind in ('purchase', 'use', 'correction', 'initial')),
+        unit_price numeric(10,2) check (unit_price >= 0),
+        created_at timestamptz not null default now()
+    );
+
+    create index on stock_movements (household, created_at);
+
+    alter table stock_movements enable row level security;
+
+    -- journal en ajout seulement : les membres du foyer lisent et ajoutent, personne ne modifie ni ne supprime
+    create policy "Household members read stock movements"
+    on stock_movements for select
+    using (household in (select household_id from household_members where profile_id = auth.uid()));
+
+    create policy "Household members add stock movements"
+    on stock_movements for insert
+    with check (household in (select household_id from household_members where profile_id = auth.uid()));
+
+    -- Ajoute un produit au stock et journalise la quantité de départ : achat si p_counted, sinon stock de départ.
+    create function add_stock_item(
+        p_household uuid, p_product uuid, p_needed numeric, p_qty numeric,
+        p_counted boolean default false, p_unit_price numeric default null
+    ) returns void language plpgsql as $$
+    begin
+        insert into stocks (household, product, qty_needed, qty_available, unit_price)
+        values (p_household, p_product, p_needed, p_qty, p_unit_price);
+
+        if p_qty > 0 then
+            insert into stock_movements (household, product, delta, kind, unit_price)
+            values (p_household, p_product, p_qty, case when p_counted then 'purchase' else 'initial' end, p_unit_price);
+        end if;
+    end $$;
+
+    -- Modifie une ligne de stock et journalise l'écart de quantité, en une seule opération. L'écart est calculé
+    -- ici (ligne verrouillée), pas par le client. Hausse = achat, baisse = utilisation, sauf si p_correction.
+    create function update_stock_item(
+        p_household uuid, p_product uuid, p_qty numeric, p_needed numeric,
+        p_custom_name text, p_unit_price numeric, p_correction boolean default false
+    ) returns void language plpgsql as $$
+    declare
+        v_old numeric;
+        v_delta numeric;
+    begin
+        select qty_available into v_old from stocks
+        where household = p_household and product = p_product
+        for update;
+        if not found then
+            raise exception 'Stock introuvable';
+        end if;
+
+        update stocks
+        set qty_available = p_qty, qty_needed = p_needed, custom_name = p_custom_name, unit_price = p_unit_price
+        where household = p_household and product = p_product;
+
+        v_delta := round(p_qty - v_old, 2);
+        if v_delta <> 0 then
+            insert into stock_movements (household, product, delta, kind, unit_price)
+            values (p_household, p_product, v_delta,
+                    case when p_correction then 'correction' when v_delta > 0 then 'purchase' else 'use' end,
+                    p_unit_price);
+        end if;
+    end $$;
